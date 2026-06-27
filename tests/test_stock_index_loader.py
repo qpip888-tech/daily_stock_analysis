@@ -292,5 +292,22 @@ class TestStockIndexLoader(unittest.TestCase):
                 self.assertIsNone(stock_index_loader.resolve_index_stock_code("7203"))
 
 
+    def test_tw_suffix_lookup_accepts_only_unambiguous_active_bare_codes(self):
+        items = [
+            ["2330.TW", "2330", "台積電", "", "", [], "TW", "stock", True, 0],
+            ["6488.TWO", "6488", "環球晶", "", "", [], "TW", "stock", True, 0],
+            ["006201.TWO", "006201", "元大富櫃50", "", "", [], "TW", "etf", True, 0],
+            ["9999.TW", "9999", "重複上市", "", "", [], "TW", "stock", True, 0],
+            ["9999.TWO", "9999", "重複上櫃", "", "", [], "TW", "stock", True, 0],
+            ["7777.TW", "7777", "已下市", "", "", [], "TW", "stock", False, 0],
+        ]
+        lookup = stock_index_loader._build_stock_code_lookup(items)
+        self.assertEqual(lookup["2330"], "2330.TW")
+        self.assertEqual(lookup["6488.TWO"], "6488.TWO")
+        self.assertEqual(lookup["006201"], "006201.TWO")
+        self.assertNotIn("9999", lookup)
+        self.assertNotIn("7777", lookup)
+
+
 if __name__ == "__main__":
     unittest.main()

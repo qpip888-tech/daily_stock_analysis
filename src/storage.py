@@ -166,6 +166,58 @@ class StockDaily(Base):
         }
 
 
+class DailyDataProvenance(Base):
+    """Structured source and quality metadata for a stored daily bar."""
+
+    __tablename__ = "daily_data_provenance"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(16), nullable=False, index=True)
+    date = Column(Date, nullable=False, index=True)
+    market = Column(String(8), nullable=False, default="tw")
+    asset_type = Column(String(16), nullable=False, default="stock")
+    primary_source = Column(String(50))
+    quality_status = Column(String(16), nullable=False)
+    expected_date = Column(Date, nullable=False)
+    actual_date = Column(Date)
+    fetched_at = Column(DateTime, nullable=False, default=utc_naive_now)
+    used_fallback = Column(Boolean, nullable=False, default=False)
+    missing_fields_json = Column(Text, nullable=False, default="[]")
+    warnings_json = Column(Text, nullable=False, default="[]")
+    attempts_json = Column(Text, nullable=False, default="[]")
+    created_at = Column(DateTime, nullable=False, default=utc_naive_now)
+    updated_at = Column(DateTime, nullable=False, default=utc_naive_now, onupdate=utc_naive_now)
+
+    __table_args__ = (
+        UniqueConstraint("code", "date", name="uix_daily_provenance_code_date"),
+        Index("ix_daily_provenance_code_date", "code", "date"),
+    )
+
+    def to_dict(self) -> Dict[str, Any]:
+        def _load(value: Optional[str]) -> list:
+            try:
+                parsed = json.loads(value or "[]")
+                return parsed if isinstance(parsed, list) else []
+            except (TypeError, json.JSONDecodeError):
+                return []
+
+        return {
+            "code": self.code,
+            "date": self.date,
+            "market": self.market,
+            "asset_type": self.asset_type,
+            "primary_source": self.primary_source,
+            "quality_status": self.quality_status,
+            "expected_date": self.expected_date,
+            "actual_date": self.actual_date,
+            "fetched_at": self.fetched_at,
+            "used_fallback": self.used_fallback,
+            "missing_fields": _load(self.missing_fields_json),
+            "warnings": _load(self.warnings_json),
+            "attempts": _load(self.attempts_json),
+        }
+
+
 class NewsIntel(Base):
     """
     新闻情报数据模型
@@ -2513,6 +2565,88 @@ class DatabaseManager(metaclass=_DatabaseManagerMeta):
         except Exception as e:
             logger.error(f"保存 {code} 数据失败: {e}")
             raise
+
+    def save_daily_data_provenance(self, result: Any, *, force: bool = False) -> int:
+        """Upsert one provenance row for each returned daily bar."""
+        if result is None or getattr(result, "data", None) is None or result.data.empty:
+            return 0
+
+        quality = getattr(result.quality_status, "value", str(result.quality_status))
+        severity = {"complete": 0, "fallback": 1, "partial": 2, "stale": 3, "unavailable": 4}
+        fetched_at = to_utc_naive_datetime(result.fetched_at)
+        attempts = [attempt.to_dict() for attempt in result.attempts]
+        rows = []
+        for value in result.data["date"].tolist():
+            bar_date = self._normalize_daily_date(value)
+            rows.append(
+                {
+                    "code": result.code,
+                    "date": bar_date,
+                    "market": result.market,
+                    "asset_type": result.asset_type,
+                    "primary_source": result.primary_source,
+                    "quality_status": quality,
+                    "expected_date": result.expected_date or bar_date,
+                    "actual_date": result.actual_date,
+                    "fetched_at": fetched_at,
+                    "used_fallback": bool(result.used_fallback),
+                    "missing_fields_json": json.dumps(list(result.missing_fields), ensure_ascii=False),
+                    "warnings_json": json.dumps(list(result.warnings), ensure_ascii=False),
+                    "attempts_json": json.dumps(attempts, ensure_ascii=False),
+                    "created_at": fetched_at,
+                    "updated_at": fetched_at,
+                }
+            )
+
+        def _write(session: Session) -> int:
+            changed = 0
+            for values in rows:
+                existing = session.execute(
+                    select(DailyDataProvenance).where(
+                        and_(
+                            DailyDataProvenance.code == values["code"],
+                            DailyDataProvenance.date == values["date"],
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing is not None and not force:
+                    existing_severity = severity.get(existing.quality_status, 99)
+                    incoming_severity = severity.get(quality, 99)
+                    existing_date = existing.actual_date or existing.date
+                    incoming_date = values["actual_date"] or values["date"]
+                    if existing_severity < incoming_severity or existing_date > incoming_date:
+                        continue
+                if existing is None:
+                    session.add(DailyDataProvenance(**values))
+                else:
+                    if force and existing.quality_status != quality:
+                        warnings = json.loads(values["warnings_json"])
+                        warnings.append("管理員強制覆寫既有較佳資料品質紀錄")
+                        values["warnings_json"] = json.dumps(warnings, ensure_ascii=False)
+                    for key, value in values.items():
+                        if key != "created_at":
+                            setattr(existing, key, value)
+                changed += 1
+            return changed
+
+        return self._run_write_transaction(
+            f"save_daily_data_provenance[{result.code}]",
+            _write,
+        )
+
+    def get_daily_data_provenance(
+        self,
+        code: str,
+        target_date: Optional[date] = None,
+    ) -> Optional[Dict[str, Any]]:
+        with self.get_session() as session:
+            query = select(DailyDataProvenance).where(DailyDataProvenance.code == code)
+            if target_date is not None:
+                query = query.where(DailyDataProvenance.date == target_date)
+            row = session.execute(
+                query.order_by(desc(DailyDataProvenance.date)).limit(1)
+            ).scalar_one_or_none()
+            return row.to_dict() if row else None
     
     def get_analysis_context(
         self, 

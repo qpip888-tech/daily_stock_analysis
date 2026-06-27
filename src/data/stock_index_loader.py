@@ -13,6 +13,7 @@ from src.services.stock_index_remote_service import (
     is_valid_remote_stock_index_file,
     validate_stock_index_payload,
 )
+from src.services.tw_security_master_service import TwSecurityMasterService
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +62,8 @@ def _build_lookup_keys(canonical_code: str, display_code: str) -> Iterable[str]:
             digits = base.zfill(5)
             _add_lookup_key(keys, digits)
             _add_lookup_key(keys, f"HK{digits}")
+        elif suffix in {"TW", "TWO"} and base:
+            _add_lookup_key(keys, base)
 
     for candidate in (canonical_upper, display_upper):
         if candidate.startswith("HK"):
@@ -112,7 +115,7 @@ def _add_code_lookup(
     lookup.setdefault(candidate, set()).add(canonical)
 
 
-def _is_jp_kr_index_code(code: str) -> bool:
+def _is_suffix_index_code(code: str) -> bool:
     normalized = str(code or "").strip().upper()
     if "." not in normalized:
         return False
@@ -121,6 +124,8 @@ def _is_jp_kr_index_code(code: str) -> bool:
         return base.isdigit() and len(base) in (4, 5)
     if suffix in {"KS", "KQ"}:
         return base.isdigit() and len(base) == 6
+    if suffix in {"TW", "TWO"}:
+        return 4 <= len(base) <= 6 and base[0].isdigit() and base.isalnum()
     return False
 
 
@@ -136,7 +141,7 @@ def _build_stock_code_lookup(raw_items: list) -> Dict[str, str]:
         display_code = str(item[1] or "").strip()
         if not canonical_code:
             continue
-        if not _is_jp_kr_index_code(canonical_code):
+        if not _is_suffix_index_code(canonical_code):
             continue
         if len(item) > 8 and item[8] is False:
             continue
@@ -147,7 +152,7 @@ def _build_stock_code_lookup(raw_items: list) -> Dict[str, str]:
         canonical_upper = canonical_code.upper()
         if "." in canonical_upper:
             base, suffix = canonical_upper.rsplit(".", 1)
-            if suffix in {"T", "KS", "KQ"} and base.isdigit():
+            if suffix in {"T", "KS", "KQ", "TW", "TWO"} and base:
                 _add_code_lookup(suffix_base_lookup, base, canonical_code)
 
     result: Dict[str, str] = {}
@@ -264,11 +269,15 @@ def get_stock_name_index_map() -> Dict[str, str]:
                     index_path,
                     len(_STOCK_INDEX_CACHE),
                 )
-                return _STOCK_INDEX_CACHE
+                break
             except (OSError, TypeError, ValueError) as exc:
                 logger.debug("[股票名称] 读取股票索引失败 %s: %s", index_path, exc)
 
-        _STOCK_INDEX_CACHE = {}
+        if _STOCK_INDEX_CACHE is None:
+            _STOCK_INDEX_CACHE = {}
+        for entry in TwSecurityMasterService().entries():
+            for key in _build_lookup_keys(entry.canonical_code, entry.display_code):
+                _STOCK_INDEX_CACHE[key] = entry.name_zh
         return _STOCK_INDEX_CACHE
 
 
@@ -324,6 +333,24 @@ def get_stock_code_index_map() -> Dict[str, str]:
             except (OSError, TypeError, ValueError) as exc:
                 logger.debug("[鑲＄エ绱㈠紩] 瑙ｆ瀽浠ｇ爜绱㈠紩澶辫触 %s: %s", index_path, exc)
 
+        tw_items = [
+            [
+                entry.canonical_code,
+                entry.display_code,
+                entry.name_zh,
+                "",
+                "",
+                [],
+                "TW",
+                entry.asset_type,
+                entry.active,
+                0,
+            ]
+            for entry in TwSecurityMasterService().entries()
+        ]
+        for key, value in _build_stock_code_lookup(tw_items).items():
+            merged_lookup.setdefault(key, value)
+
         _STOCK_CODE_LOOKUP_CACHE = merged_lookup
         return _STOCK_CODE_LOOKUP_CACHE
 
@@ -345,7 +372,22 @@ def _resolve_index_stock_code_uncached(query: str) -> str | None:
         except (OSError, TypeError, ValueError) as exc:
             logger.debug("[股票索引] 解析代码索引失败 %s: %s", index_path, exc)
 
-    return None
+    tw_items = [
+        [
+            entry.canonical_code,
+            entry.display_code,
+            entry.name_zh,
+            "",
+            "",
+            [],
+            "TW",
+            entry.asset_type,
+            entry.active,
+            0,
+        ]
+        for entry in TwSecurityMasterService().entries()
+    ]
+    return _build_stock_code_lookup(tw_items).get(code)
 
 
 def clear_stock_index_cache() -> None:

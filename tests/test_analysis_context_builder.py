@@ -529,6 +529,23 @@ def test_builder_output_safe_dict_redacts_sensitive_mapping_keys() -> None:
     assert safe["blocks"]["fundamentals"]["metadata"]["coverage"]["valuation"] == "ok"
 
 
+def test_tw_daily_provenance_preserves_fallback_and_stale_warnings() -> None:
+    base_context = dict(_artifacts().base_context)
+    base_context["daily_data_provenance"] = {
+        "quality_status": "stale",
+        "primary_source": "YfinanceFetcher",
+        "warnings": ["官方來源失敗", "資料日期早於預期交易日"],
+    }
+    pack = AnalysisContextBuilder.build(
+        _artifacts(code="2330.TW", market="tw", base_context=base_context)
+    )
+    block = pack.blocks["daily_bars"]
+    assert block.status == ContextFieldStatus.STALE
+    assert block.items["today"].source == "YfinanceFetcher"
+    assert "資料日期早於預期交易日" in block.warnings
+    assert "daily_bars: stale" in pack.data_quality.limitations
+
+
 def test_builder_module_stays_zero_fetch_and_zero_storage_import(monkeypatch) -> None:
     forbidden_modules = (
         "data_provider",

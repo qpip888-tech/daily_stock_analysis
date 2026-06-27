@@ -80,6 +80,16 @@ def _make_daily_df() -> pd.DataFrame:
 
 
 class TestFetcherSourceOptimization(unittest.TestCase):
+    def test_official_tw_fetchers_are_pruned_from_non_tw_routes(self):
+        fetchers = [
+            _StubFetcher("TwseFetcher", -20),
+            _StubFetcher("TpexFetcher", -20),
+            _StubFetcher("YfinanceFetcher", 4),
+        ]
+        for market in ("cn", "hk", "us", "jp", "kr"):
+            kept = DataFetcherManager._filter_daily_fetchers_for_market(fetchers, market)
+            self.assertEqual([fetcher.name for fetcher in kept], ["YfinanceFetcher"])
+
     def test_base_fetcher_returns_opt_in_empty_daily_data_without_error(self):
         df = _EmptyRawFetcher().get_daily_data(
             "000001",
@@ -144,6 +154,8 @@ class TestFetcherSourceOptimization(unittest.TestCase):
         self.assertEqual(
             manager.available_fetchers,
             [
+                "TwseFetcher",
+                "TpexFetcher",
                 "EfinanceFetcher",
                 "TencentFetcher",
                 "AkshareFetcher",

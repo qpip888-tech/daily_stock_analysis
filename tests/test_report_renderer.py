@@ -231,11 +231,29 @@ class TestReportRenderer(unittest.TestCase):
         self.assertIn("市场状态：A股 · 盘中", out)
         self.assertNotIn("阶段：intraday", out)
         self.assertNotIn("盘中数据提示", out)
-        self.assertNotIn("数据质量: limited", out)
-        self.assertNotIn("限制: quote: stale", out)
-        self.assertNotIn("限制: news: missing", out)
-        self.assertNotIn("technical: fallback", out)
+        self.assertIn("資料品質警告", out)
+        self.assertIn("quote: stale", out)
+        self.assertIn("news: missing", out)
+        self.assertIn("technical: fallback", out)
         self.assertNotIn("raw context pack", out)
+
+    def test_render_markdown_exposes_tw_daily_quality_warnings(self) -> None:
+        r = _make_result()
+        r.code = "2330.TW"
+        r.analysis_context_pack_overview = {
+            "data_quality": {
+                "level": "limited",
+                "limitations": ["daily_bars: stale"],
+                "warnings": ["官方來源失敗，本次使用 Yahoo Finance 備援資料"],
+            }
+        }
+
+        out = render("markdown", [r])
+
+        self.assertIsNotNone(out)
+        self.assertIn("資料品質警告", out)
+        self.assertIn("daily_bars: stale", out)
+        self.assertIn("Yahoo Finance 備援資料", out)
 
     def test_render_templates_skip_phase_pack_excerpt_when_summary_missing(self) -> None:
         r = _make_result()

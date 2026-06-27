@@ -1462,19 +1462,29 @@ class StockAnalysisPipeline:
         }
 
     def _get_analysis_context_with_market_fallback(self, code: str) -> Optional[Dict[str, Any]]:
-        """Load analysis context, fetching JP/KR daily bars when DB has no context."""
+        """Load analysis context, fetching supported suffix-market bars when absent."""
         context = self.db.get_analysis_context(code)
         if isinstance(context, dict) and context:
+            provenance = self.db.get_daily_data_provenance(code)
+            if provenance:
+                context = dict(context)
+                context["daily_data_provenance"] = provenance
             return context
 
         market = get_market_for_stock(normalize_stock_code(code))
-        if market not in {"jp", "kr"}:
+        if market not in {"jp", "kr", "tw"}:
             return context
 
         try:
-            df, source_name = self.fetcher_manager.get_daily_data(code, days=60)
+            if market == "tw":
+                daily_result = self.fetcher_manager.get_daily_data_result(code, days=60)
+                df = daily_result.data
+                source_name = daily_result.primary_source or "Unknown"
+            else:
+                daily_result = None
+                df, source_name = self.fetcher_manager.get_daily_data(code, days=60)
         except Exception as exc:
-            logger.warning("[%s] JP/KR daily fallback fetch failed: %s", code, exc)
+            logger.warning("[%s] suffix-market daily fallback fetch failed: %s", code, exc)
             return context
 
         if df is None or df.empty:
@@ -1483,8 +1493,16 @@ class StockAnalysisPipeline:
 
         try:
             self.db.save_daily_data(df, code, source_name)
+            if daily_result is not None:
+                self.db.save_daily_data_provenance(daily_result)
             refreshed = self.db.get_analysis_context(code)
             if isinstance(refreshed, dict) and refreshed:
+                if daily_result is not None:
+                    refreshed = dict(refreshed)
+                    refreshed["daily_data_provenance"] = {
+                        **daily_result.quality_dict(),
+                        **daily_result.provenance_dict(),
+                    }
                 return refreshed
         except Exception as exc:
             logger.warning("[%s] JP/KR daily fallback persistence failed: %s", code, exc)

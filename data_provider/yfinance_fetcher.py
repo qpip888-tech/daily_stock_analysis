@@ -10,8 +10,9 @@ YfinanceFetcher - 兜底数据源 (Priority 4)
 
 关键策略：
 1. 自动将 A 股代码转换为 yfinance 格式（.SS / .SZ）
-2. 处理 Yahoo Finance 的数据格式差异
-3. 失败后指数退避重试
+2. 保留台股、日本、韩国的 Yahoo Finance suffix
+3. 处理 Yahoo Finance 的数据格式差异
+4. 失败后指数退避重试
 """
 
 import csv
@@ -90,6 +91,15 @@ class YfinanceFetcher(BaseFetcher):
             return base.isdigit() and len(base) == 6
         return False
 
+    @staticmethod
+    def _is_tw_suffix_stock(stock_code: str) -> bool:
+        """Return True for Taiwan listed/OTC Yahoo symbols."""
+        code = (stock_code or "").strip().upper()
+        if not code.endswith((".TW", ".TWO")):
+            return False
+        base = code.rsplit(".", 1)[0]
+        return 4 <= len(base) <= 6 and base[0].isdigit() and base.isalnum()
+
     def _convert_stock_code(self, stock_code: str) -> str:
         """
         转换股票代码为 Yahoo Finance 格式
@@ -127,7 +137,10 @@ class YfinanceFetcher(BaseFetcher):
             logger.debug(f"识别为美股代码: {code}")
             return code
 
-        # 日股/韩股 MVP：显式 Yahoo Finance suffix-only 代码，原样传给 Yahoo。
+        # 台股/日股/韩股：显式 Yahoo Finance suffix-only 代码，原样传给 Yahoo。
+        if self._is_tw_suffix_stock(code):
+            logger.debug(f"识别为台股 Yahoo suffix 代码: {code}")
+            return code
         if self._is_jp_kr_suffix_stock(code):
             logger.debug(f"识别为日韩 Yahoo suffix 代码: {code}")
             return code
@@ -198,7 +211,9 @@ class YfinanceFetcher(BaseFetcher):
                 start=start_date,
                 end=end_date,
                 progress=False,  # 禁止进度条
-                auto_adjust=True,  # 自动调整价格（复权）
+                # 台股官方日線是未調整原始收盤價；備援必須維持相同語意，
+                # 不可把 Yahoo 調整後價格混入同一歷史序列。
+                auto_adjust=not self._is_tw_suffix_stock(stock_code),
                 multi_level_index=True
             )
 

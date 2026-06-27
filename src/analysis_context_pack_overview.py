@@ -198,6 +198,7 @@ def _sanitize_data_quality(value: Any) -> Optional[Dict[str, Any]]:
         "level": _safe_quality_level(value.get("level")),
         "block_scores": _safe_block_scores(value.get("block_scores")),
         "limitations": _list_strings(value.get("limitations"), limit=5),
+        "warnings": _list_strings(value.get("warnings"), limit=5),
     }
 
 

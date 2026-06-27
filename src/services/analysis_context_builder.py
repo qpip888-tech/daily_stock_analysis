@@ -179,6 +179,21 @@ def _build_quote_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextB
 
 def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisContextBlock:
     context = artifacts.base_context or {}
+    provenance = context.get("daily_data_provenance")
+    provenance = provenance if isinstance(provenance, Mapping) else {}
+    quality_status = str(
+        provenance.get("quality_status") or provenance.get("status") or ""
+    ).lower()
+    status_map = {
+        "fallback": ContextFieldStatus.FALLBACK,
+        "partial": ContextFieldStatus.PARTIAL,
+        "stale": ContextFieldStatus.STALE,
+        "unavailable": ContextFieldStatus.MISSING,
+    }
+    provenance_status = status_map.get(quality_status)
+    provenance_warnings = [
+        str(item) for item in provenance.get("warnings", []) if item
+    ]
     date_value = context.get("date")
     metadata = {
         key: value
@@ -211,11 +226,15 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
     items: Dict[str, AnalysisContextItem] = {}
     for key in ("today", "yesterday"):
         value = context.get(key)
+        item_status = ContextFieldStatus.AVAILABLE if value else ContextFieldStatus.MISSING
+        if value and provenance_status is not None:
+            item_status = provenance_status
         items[key] = AnalysisContextItem(
-            status=ContextFieldStatus.AVAILABLE if value else ContextFieldStatus.MISSING,
+            status=item_status,
             value=value or None,
-            source="storage.get_analysis_context",
+            source=str(provenance.get("primary_source") or "storage.get_analysis_context"),
             missing_reason=None if value else f"{key}_missing",
+            warnings=list(provenance_warnings),
         )
     if date_value:
         items["date"] = AnalysisContextItem(
@@ -226,7 +245,9 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
         )
 
     bar_statuses = [items[key].status for key in ("today", "yesterday")]
-    if all(status == ContextFieldStatus.AVAILABLE for status in bar_statuses):
+    if provenance_status is not None:
+        block_status = provenance_status
+    elif all(status == ContextFieldStatus.AVAILABLE for status in bar_statuses):
         block_status = ContextFieldStatus.AVAILABLE
     elif any(status == ContextFieldStatus.AVAILABLE for status in bar_statuses):
         block_status = ContextFieldStatus.PARTIAL
@@ -237,6 +258,7 @@ def _build_daily_bars_block(artifacts: PipelineAnalysisArtifacts) -> AnalysisCon
         items=items,
         source="storage.get_analysis_context",
         metadata=metadata,
+        warnings=provenance_warnings,
     )
 
 

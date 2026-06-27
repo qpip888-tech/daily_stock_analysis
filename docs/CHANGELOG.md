@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+- [新功能] 新增 TWSE／TPEx 官方台股日線、上市上櫃證券主檔、結構化資料品質與 Yahoo Finance 受控備援。
+- [文档] 新增台股代碼、成交單位、品質狀態、主檔更新與 API 操作說明。
+- [測試] 新增台股官方格式、來源切換、主檔解析、provenance 與 API 契約回歸測試。
 - [改进] 通知报告的分析结果摘要不再展开 AI 决策信号明细，完整信号保留在个股详情和单股报告中。
 - [新功能] #1595 P1.5 新增 Provider Cache Capability Registry，按 provider、api surface、gateway 和 verification status 建模 prompt cache 能力，未知 OpenAI-compatible route 默认 telemetry only。
 - [改进] #1595 P1 新增 prompt cache telemetry / analysis-path hints / diagnostics 最小配置，默认不改变 provider 请求 shape，并复用 LLM usage HMAC secret 做 domain-separated cache hint 派生。

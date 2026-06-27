@@ -1,0 +1,343 @@
+openapi: 3.1.0
+info:
+  title: Daily Stock Analysis - Taiwan Market Extension
+  version: 0.1.0
+  description: Additive API contract for Taiwan security master and official EOD data.
+paths:
+  /api/v1/stocks/tw/security-master/status:
+    get:
+      summary: 取得台股證券主檔狀態
+      responses:
+        "200":
+          description: 主檔快照狀態；尚無快照時 quality 為 unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityMasterStatus"
+  /api/v1/stocks/tw/security-master/refresh:
+    post:
+      summary: 更新台股證券主檔
+      description: 驗證成功後原子置換；失敗時保留最後有效快照。
+      responses:
+        "200":
+          description: 更新成功或安全沿用舊快照
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityMasterStatus"
+        "401":
+          description: 管理員認證啟用且 session 無效
+  /api/v1/stocks/tw/resolve:
+    get:
+      summary: 解析台股代碼或名稱
+      parameters:
+        - in: query
+          name: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: 不以 HTTP error 表示 unknown/ambiguous，讓匯入流程逐筆處理
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecurityResolveResponse"
+  /api/v1/stocks/tw/daily/refresh:
+    post:
+      summary: 批次更新台股官方收盤資料
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TwDailyRefreshRequest"
+      responses:
+        "200":
+          description: 每個 symbol 獨立結果與批次統計
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TwDailyRefreshResponse"
+        "401":
+          description: 管理員認證啟用且 session 無效
+  /api/v1/stocks/{stock_code}/history:
+    get:
+      summary: 既有歷史 API 的 additive metadata
+      parameters:
+        - in: path
+          name: stock_code
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: period
+          schema:
+            type: string
+            default: daily
+            enum: [daily]
+        - in: query
+          name: days
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 3650
+            default: 30
+      responses:
+        "200":
+          description: 舊欄位保留；quality/provenance 為 optional additive fields
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StockHistoryResponse"
+components:
+  schemas:
+    DataQualityStatus:
+      type: string
+      enum: [complete, fallback, partial, stale, unavailable]
+    SecurityMasterEntry:
+      type: object
+      required: [canonical_code, display_code, name_zh, exchange, market, asset_type, active, source_date]
+      properties:
+        canonical_code:
+          type: string
+          examples: [2330.TW]
+        display_code:
+          type: string
+          examples: ["2330"]
+        name_zh:
+          type: string
+          examples: [台積電]
+        exchange:
+          type: string
+          enum: [TWSE, TPEX]
+        market:
+          type: string
+          const: TW
+        asset_type:
+          type: string
+          enum: [stock, etf]
+        active:
+          type: boolean
+        listed_date:
+          type: [string, "null"]
+          format: date
+        isin:
+          type: [string, "null"]
+        cfi_code:
+          type: [string, "null"]
+        source_date:
+          type: string
+          format: date
+    SecurityMasterStatus:
+      type: object
+      required: [quality, quality_label, entry_count, counts, warnings]
+      properties:
+        quality:
+          type: string
+          enum: [complete, stale, unavailable]
+        quality_label:
+          type: string
+          description: 繁體中文品質標籤
+        source_date:
+          type: [string, "null"]
+          format: date
+        fetched_at:
+          type: [string, "null"]
+          format: date-time
+        entry_count:
+          type: integer
+          minimum: 0
+        counts:
+          type: object
+          additionalProperties:
+            type: integer
+        cache_path:
+          type: [string, "null"]
+        warnings:
+          type: array
+          items:
+            type: string
+    SecurityResolveResponse:
+      type: object
+      required: [query, status, candidates]
+      properties:
+        query:
+          type: string
+        status:
+          type: string
+          enum: [resolved, unknown, ambiguous, inactive]
+        resolved:
+          oneOf:
+            - $ref: "#/components/schemas/SecurityMasterEntry"
+            - type: "null"
+        candidates:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecurityMasterEntry"
+        message:
+          type: [string, "null"]
+    ProviderAttempt:
+      type: object
+      required: [provider, role, started_at, latency_ms, success, record_count]
+      properties:
+        provider:
+          type: string
+        role:
+          type: string
+          enum: [official, fallback]
+        started_at:
+          type: string
+          format: date-time
+        latency_ms:
+          type: integer
+          minimum: 0
+        success:
+          type: boolean
+        record_count:
+          type: integer
+          minimum: 0
+        error_type:
+          type: [string, "null"]
+        error_summary:
+          type: [string, "null"]
+    DataQuality:
+      type: object
+      required: [status, label, expected_date, fetched_at, used_fallback, missing_fields, warnings]
+      properties:
+        status:
+          $ref: "#/components/schemas/DataQualityStatus"
+        label:
+          type: string
+          description: 繁體中文品質標籤
+        expected_date:
+          type: string
+          format: date
+        actual_date:
+          type: [string, "null"]
+          format: date
+        fetched_at:
+          type: string
+          format: date-time
+        used_fallback:
+          type: boolean
+        missing_fields:
+          type: array
+          items:
+            type: string
+        warnings:
+          type: array
+          items:
+            type: string
+    DataProvenance:
+      type: object
+      required: [primary_source, attempts]
+      properties:
+        primary_source:
+          type: [string, "null"]
+        attempts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProviderAttempt"
+    TwDailyRefreshRequest:
+      type: object
+      required: [symbols]
+      properties:
+        symbols:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+        days:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          default: 30
+        force:
+          type: boolean
+          default: false
+    TwDailyRefreshItem:
+      type: object
+      required: [input_symbol, status, quality]
+      properties:
+        input_symbol:
+          type: string
+        canonical_code:
+          type: [string, "null"]
+        status:
+          type: string
+          enum: [updated, skipped, failed]
+        rows_saved:
+          type: integer
+          minimum: 0
+          default: 0
+        quality:
+          $ref: "#/components/schemas/DataQuality"
+        provenance:
+          $ref: "#/components/schemas/DataProvenance"
+        message:
+          type: [string, "null"]
+    TwDailyRefreshResponse:
+      type: object
+      required: [total, updated, degraded, failed, items]
+      properties:
+        total:
+          type: integer
+        updated:
+          type: integer
+        degraded:
+          type: integer
+        failed:
+          type: integer
+        elapsed_ms:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TwDailyRefreshItem"
+    KLineData:
+      type: object
+      required: [date]
+      properties:
+        date:
+          type: string
+          format: date
+        open:
+          type: [number, "null"]
+        high:
+          type: [number, "null"]
+        low:
+          type: [number, "null"]
+        close:
+          type: [number, "null"]
+        volume:
+          type: [number, "null"]
+        amount:
+          type: [number, "null"]
+        change_percent:
+          type: [number, "null"]
+    StockHistoryResponse:
+      type: object
+      required: [stock_code, period, data]
+      properties:
+        stock_code:
+          type: string
+        stock_name:
+          type: [string, "null"]
+        period:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/KLineData"
+        quality:
+          oneOf:
+            - $ref: "#/components/schemas/DataQuality"
+            - type: "null"
+        provenance:
+          oneOf:
+            - $ref: "#/components/schemas/DataProvenance"
+            - type: "null"

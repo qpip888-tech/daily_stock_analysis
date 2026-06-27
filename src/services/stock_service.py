@@ -10,6 +10,7 @@
 """
 
 import logging
+import math
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List
 
@@ -117,11 +118,18 @@ class StockService:
             from data_provider.base import DataFetcherManager
             
             manager = DataFetcherManager()
-            df, source = manager.get_daily_data(stock_code, days=days)
+            result = manager.get_daily_data_result(stock_code, days=days)
+            df = result.data
             
             if df is None or df.empty:
                 logger.warning(f"获取 {stock_code} 历史数据失败")
-                return {"stock_code": stock_code, "period": period, "data": []}
+                return {
+                    "stock_code": result.code,
+                    "period": period,
+                    "data": [],
+                    "quality": result.quality_dict(),
+                    "provenance": result.provenance_dict(),
+                }
             
             # 获取股票名称
             stock_name = manager.get_stock_name(stock_code)
@@ -135,22 +143,37 @@ class StockService:
                 else:
                     date_str = str(date_val)
                 
+                def optional_float(value):
+                    if value is None:
+                        return None
+                    try:
+                        numeric = float(value)
+                    except (TypeError, ValueError):
+                        return None
+                    return numeric if math.isfinite(numeric) else None
+
                 data.append({
                     "date": date_str,
-                    "open": float(row.get("open", 0)),
-                    "high": float(row.get("high", 0)),
-                    "low": float(row.get("low", 0)),
-                    "close": float(row.get("close", 0)),
-                    "volume": float(row.get("volume", 0)) if row.get("volume") else None,
-                    "amount": float(row.get("amount", 0)) if row.get("amount") else None,
-                    "change_percent": float(row.get("pct_chg", 0)) if row.get("pct_chg") else None,
+                    "open": optional_float(row.get("open")),
+                    "high": optional_float(row.get("high")),
+                    "low": optional_float(row.get("low")),
+                    "close": optional_float(row.get("close")),
+                    "volume": optional_float(row.get("volume")),
+                    "amount": optional_float(row.get("amount")),
+                    "change_percent": optional_float(row.get("pct_chg")),
                 })
+
+            if result.market == "tw":
+                self.repo.save_dataframe(df, result.code, result.primary_source or "Unknown")
+                self.repo.db.save_daily_data_provenance(result)
             
             return {
                 "stock_code": stock_code,
                 "stock_name": stock_name,
                 "period": period,
                 "data": data,
+                "quality": result.quality_dict(),
+                "provenance": result.provenance_dict(),
             }
             
         except ImportError:

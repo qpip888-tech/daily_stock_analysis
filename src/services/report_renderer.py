@@ -164,6 +164,25 @@ def render(
             report_language=report_language,
         )
 
+    def data_quality_warning(result: AnalysisResult) -> str:
+        overview = getattr(result, "analysis_context_pack_overview", None)
+        if not isinstance(overview, dict):
+            return ""
+        quality = overview.get("data_quality")
+        if not isinstance(quality, dict):
+            return ""
+        limitations = [str(item) for item in quality.get("limitations", []) if item]
+        warnings = [str(item) for item in quality.get("warnings", []) if item]
+        level = str(quality.get("level") or "").strip().lower()
+        if level in {"good", "complete"} and not warnings:
+            return ""
+        if not limitations and not warnings:
+            return ""
+        details = "；".join([*limitations, *warnings][:4])
+        if report_language == "en":
+            return f"Data quality warning: {details}"
+        return f"資料品質警告：{details}"
+
     def market_status_line() -> str:
         for source_results in (results or [], sorted_results):
             for result in source_results:
@@ -194,6 +213,7 @@ def render(
         "failed_checks": failed_checks,
         "phase_pack_excerpt": phase_pack_excerpt,
         "decision_signal_excerpt": decision_signal_excerpt,
+        "data_quality_warning": data_quality_warning,
         "history_by_code": {},
         "get_chip_unavailable_reason": get_chip_unavailable_reason,
         "is_chip_structure_unavailable": is_chip_structure_unavailable,

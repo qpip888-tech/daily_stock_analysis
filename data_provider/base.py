@@ -19,17 +19,22 @@ import random
 import time
 from threading import BoundedSemaphore, RLock, Thread
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Optional, List, Tuple, Dict, Any
 
 import pandas as pd
 import numpy as np
 from src.data.stock_index_loader import get_index_stock_name
 from src.data.stock_mapping import STOCK_NAME_MAP, is_meaningful_stock_name
-from src.services.run_diagnostics import record_provider_run, record_provider_run_started
+from src.services.run_diagnostics import (
+    record_provider_run,
+    record_provider_run_started,
+    sanitize_diagnostic_text,
+)
 from .fundamental_adapter import AkshareFundamentalAdapter
 from .yfinance_fundamental_adapter import YfinanceFundamentalAdapter
 from .realtime_types import CircuitBreaker
+from .daily_types import DailyDataResult, DataQualityStatus, ProviderAttempt
 
 # 配置日志
 logger = logging.getLogger(__name__)
@@ -84,6 +89,8 @@ def normalize_stock_code(stock_code: str) -> str:
     - '920748.BJ'   -> '920748'   (strip .BJ suffix, BSE)
     - 'HK00700'     -> 'HK00700'  (keep HK prefix for HK stocks)
     - '1810.HK'     -> 'HK01810'  (normalize HK suffix to canonical prefix form)
+    - '2330.TW'     -> '2330.TW'  (keep Taiwan listed suffix form)
+    - '6488.TWO'    -> '6488.TWO' (keep Taiwan OTC suffix form)
     - '7203.T'      -> '7203.T'   (keep Japan Yahoo suffix form)
     - '005930.KS'   -> '005930.KS' (keep Korea Yahoo suffix form)
     - 'AAPL'        -> 'AAPL'     (keep US stock ticker as-is)
@@ -126,9 +133,11 @@ def normalize_stock_code(stock_code: str) -> str:
             return candidate
 
     # Strip .SH/.SZ/.BJ suffix (e.g. 600519.SH -> 600519, 920748.BJ -> 920748)
-    # while preserving explicit Yahoo suffix forms for JP/KR.
+    # while preserving explicit Yahoo suffix forms for TW/JP/KR.
     if '.' in code:
         base, suffix = code.rsplit('.', 1)
+        if suffix.upper() in ('TW', 'TWO') and base.isalnum() and 4 <= len(base) <= 6:
+            return f"{base.upper()}.{suffix.upper()}"
         if suffix.upper() == 'T' and base.isdigit() and len(base) in (4, 5):
             return f"{base}.{suffix.upper()}"
         if suffix.upper() in ('KS', 'KQ') and base.isdigit() and len(base) == 6:
@@ -181,6 +190,19 @@ def _is_jp_market(code: str) -> bool:
     return base.isdigit() and len(base) in (4, 5)
 
 
+def _is_tw_market(code: str) -> bool:
+    """判定台湾 Yahoo Finance suffix 代码（如 2330.TW / 6488.TWO）。"""
+    normalized = (code or "").strip().upper()
+    if not normalized.endswith((".TW", ".TWO")):
+        return False
+    base = normalized.rsplit(".", 1)[0]
+    return (
+        4 <= len(base) <= 6
+        and base[0].isdigit()
+        and base.isalnum()
+    )
+
+
 def _is_kr_market(code: str) -> bool:
     """判定是否为韩国 Yahoo Finance suffix 代码（如 005930.KS / 035720.KQ）。"""
     normalized = (code or "").strip().upper()
@@ -230,11 +252,13 @@ def _is_meaningful_chip_distribution(chip: Any) -> bool:
 
 
 def _market_tag(code: str) -> str:
-    """返回市场标签: cn/us/hk/jp/kr."""
+    """返回市场标签: cn/us/hk/tw/jp/kr."""
     if _is_us_market(code):
         return "us"
     if _is_hk_market(code):
         return "hk"
+    if _is_tw_market(code):
+        return "tw"
     if _is_jp_market(code):
         return "jp"
     if _is_kr_market(code):
@@ -537,8 +561,8 @@ class BaseFetcher(ABC):
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors='coerce')
         
-        # 去除关键列为空的行
-        df = df.dropna(subset=['close', 'volume'])
+        # 收盘价是日线最低可用字段；成交量缺失保留为 partial，不得静默补零或丢列。
+        df = df.dropna(subset=['date', 'close'])
         
         # 按日期升序排序
         df = df.sort_values('date', ascending=True).reset_index(drop=True)
@@ -566,7 +590,9 @@ class BaseFetcher(ABC):
         # 该行为目前保留（按需求不改逻辑）。
         avg_volume_5 = df['volume'].rolling(window=5, min_periods=1).mean()
         df['volume_ratio'] = df['volume'] / avg_volume_5.shift(1)
-        df['volume_ratio'] = df['volume_ratio'].fillna(1.0)
+        # 首筆有效成交量沒有前期基準時沿用既有 1.0 語意；原始成交量缺失則保留 NaN。
+        first_valid_mask = df['volume'].notna() & df['volume_ratio'].isna()
+        df.loc[first_valid_mask, 'volume_ratio'] = 1.0
         
         # 保留2位小数
         for col in ['ma5', 'ma10', 'ma20', 'volume_ratio']:
@@ -604,13 +630,15 @@ class DataFetcherManager:
     """
 
     _DAILY_MARKET_FETCHER_SUPPORT = {
+        "TwseFetcher": {"tw"},
+        "TpexFetcher": {"tw"},
         "EfinanceFetcher": {"cn"},
         "TencentFetcher": {"cn"},
         "AkshareFetcher": {"cn", "hk"},
         "TushareFetcher": {"cn", "hk"},
         "PytdxFetcher": {"cn"},
         "BaostockFetcher": {"cn"},
-        "YfinanceFetcher": {"cn", "hk", "us", "jp", "kr"},
+        "YfinanceFetcher": {"cn", "hk", "us", "tw", "jp", "kr"},
         "LongbridgeFetcher": {"hk", "us"},
         "FinnhubFetcher": {"us"},
         "AlphaVantageFetcher": {"us"},
@@ -1135,6 +1163,8 @@ class DataFetcherManager:
         from .pytdx_fetcher import PytdxFetcher
         from .baostock_fetcher import BaostockFetcher
         from .yfinance_fetcher import YfinanceFetcher
+        from .twse_fetcher import TwseFetcher
+        from .tpex_fetcher import TpexFetcher
         from .longbridge_fetcher import LongbridgeFetcher
         config = get_config()
         # 创建所有数据源实例（优先级在各 Fetcher 的 __init__ 中确定）
@@ -1175,6 +1205,8 @@ class DataFetcherManager:
         self._ensure_concurrency_guards()
         with self._fetchers_lock:
             self._fetchers = [
+                TwseFetcher(),
+                TpexFetcher(),
                 efinance,
                 tencent,
                 akshare,
@@ -1200,7 +1232,230 @@ class DataFetcherManager:
             self._fetchers.sort(key=lambda f: f.priority)
             self._refresh_fetcher_indexes_locked()
     
+    @staticmethod
+    def _daily_result_dates(df: pd.DataFrame) -> Tuple[Optional[date], Tuple[str, ...]]:
+        if df is None or df.empty or "date" not in df.columns:
+            return None, ("date", "close")
+        parsed_dates = pd.to_datetime(df["date"], errors="coerce").dropna()
+        actual_date = parsed_dates.max().date() if not parsed_dates.empty else None
+        latest = df.loc[pd.to_datetime(df["date"], errors="coerce") == parsed_dates.max()] if actual_date else df.iloc[0:0]
+        missing = []
+        for field in ("open", "high", "low", "close", "volume", "amount"):
+            if field not in latest.columns or latest[field].isna().all():
+                missing.append(field)
+        return actual_date, tuple(missing)
+
+    @staticmethod
+    def _quality_for_daily_result(
+        *,
+        actual_date: Optional[date],
+        expected_date: date,
+        missing_fields: Tuple[str, ...],
+        used_fallback: bool,
+    ) -> DataQualityStatus:
+        if actual_date is None or "close" in missing_fields:
+            return DataQualityStatus.UNAVAILABLE
+        if actual_date < expected_date:
+            return DataQualityStatus.STALE
+        if missing_fields:
+            return DataQualityStatus.PARTIAL
+        if used_fallback:
+            return DataQualityStatus.FALLBACK
+        return DataQualityStatus.COMPLETE
+
+    def get_daily_data_result(
+        self,
+        stock_code: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        days: int = 30,
+    ) -> DailyDataResult:
+        """Return daily bars with structured source, freshness and quality metadata."""
+        normalized_code = normalize_stock_code(stock_code)
+        market = _market_tag(normalized_code)
+        if market != "tw":
+            df, source = self._get_daily_data_legacy(
+                normalized_code,
+                start_date=start_date,
+                end_date=end_date,
+                days=days,
+            )
+            actual_date, missing = self._daily_result_dates(df)
+            return DailyDataResult(
+                data=df,
+                code=normalized_code,
+                market=market,
+                primary_source=source,
+                quality_status=DataQualityStatus.COMPLETE if actual_date else DataQualityStatus.UNAVAILABLE,
+                actual_date=actual_date,
+                missing_fields=missing,
+            )
+
+        from src.core.trading_calendar import get_effective_trading_date
+
+        expected_date = get_effective_trading_date("tw")
+        effective_end = end_date or expected_date.isoformat()
+        official_name = "TpexFetcher" if normalized_code.upper().endswith(".TWO") else "TwseFetcher"
+        source_order = (official_name, "YfinanceFetcher")
+        attempts: List[ProviderAttempt] = []
+        warnings: List[str] = []
+        errors: List[str] = []
+
+        for index, source_name in enumerate(source_order):
+            fetcher = self._get_fetcher_by_name(source_name, capability="daily_data")
+            role = "official" if index == 0 else "fallback"
+            if fetcher is None:
+                summary = f"{source_name} 不可用"
+                attempts.append(
+                    ProviderAttempt(
+                        provider=source_name,
+                        role=role,
+                        started_at=datetime.now(timezone.utc),
+                        latency_ms=0,
+                        success=False,
+                        error_type="unavailable",
+                        error_summary=summary,
+                    )
+                )
+                errors.append(summary)
+                continue
+
+            started_at = datetime.now(timezone.utc)
+            attempt_start = time.time()
+            try:
+                record_provider_run_started(
+                    data_type="daily_data",
+                    provider=source_name,
+                    operation="get_daily_data",
+                )
+                provider_end = effective_end
+                if source_name == "YfinanceFetcher":
+                    provider_end = (date.fromisoformat(effective_end) + timedelta(days=1)).isoformat()
+                df = self._call_fetcher_method(
+                    fetcher,
+                    "get_daily_data",
+                    stock_code=normalized_code,
+                    start_date=start_date,
+                    end_date=provider_end,
+                    days=days,
+                )
+                actual_date, missing = self._daily_result_dates(df)
+                latency_ms = int((time.time() - attempt_start) * 1000)
+                usable = actual_date is not None and "close" not in missing
+                record_provider_run(
+                    data_type="daily_data",
+                    provider=source_name,
+                    operation="get_daily_data",
+                    success=usable,
+                    latency_ms=latency_ms,
+                    record_count=len(df) if df is not None else 0,
+                    error_type=None if usable else "invalid_data",
+                    error_message=None if usable else "missing date or close",
+                    fallback_to="YfinanceFetcher" if index == 0 else None,
+                )
+                attempts.append(
+                    ProviderAttempt(
+                        provider=source_name,
+                        role=role,
+                        started_at=started_at,
+                        latency_ms=latency_ms,
+                        success=usable,
+                        record_count=len(df) if df is not None else 0,
+                        error_type=None if usable else "invalid_data",
+                        error_summary=None if usable else "缺少日期或收盤價",
+                    )
+                )
+                if not usable:
+                    errors.append(f"{source_name}: 缺少日期或收盤價")
+                    continue
+                if days > 0 and len(df) > days:
+                    df = df.sort_values("date").tail(days).reset_index(drop=True)
+                used_fallback = index > 0
+                quality = self._quality_for_daily_result(
+                    actual_date=actual_date,
+                    expected_date=expected_date,
+                    missing_fields=missing,
+                    used_fallback=used_fallback,
+                )
+                if used_fallback:
+                    warnings.append("官方來源失敗，本次使用 Yahoo Finance 備援資料")
+                if quality == DataQualityStatus.STALE:
+                    warnings.append(
+                        f"資料日期 {actual_date.isoformat()} 早於預期交易日 {expected_date.isoformat()}"
+                    )
+                elif quality == DataQualityStatus.PARTIAL:
+                    warnings.append(f"資料欄位不完整：{', '.join(missing)}")
+                return DailyDataResult(
+                    data=df,
+                    code=normalized_code,
+                    market="tw",
+                    primary_source=source_name,
+                    quality_status=quality,
+                    expected_date=expected_date,
+                    actual_date=actual_date,
+                    fetched_at=datetime.now(timezone.utc),
+                    used_fallback=used_fallback,
+                    missing_fields=missing,
+                    warnings=tuple(warnings),
+                    attempts=tuple(attempts),
+                )
+            except Exception as exc:
+                error_type, summary = summarize_exception(exc)
+                latency_ms = int((time.time() - attempt_start) * 1000)
+                safe_summary = sanitize_diagnostic_text(summary, max_length=300) or error_type
+                attempts.append(
+                    ProviderAttempt(
+                        provider=source_name,
+                        role=role,
+                        started_at=started_at,
+                        latency_ms=latency_ms,
+                        success=False,
+                        error_type=error_type,
+                        error_summary=safe_summary,
+                    )
+                )
+                record_provider_run(
+                    data_type="daily_data",
+                    provider=source_name,
+                    operation="get_daily_data",
+                    success=False,
+                    latency_ms=latency_ms,
+                    error_type=error_type,
+                    error_message=safe_summary,
+                    fallback_to="YfinanceFetcher" if index == 0 else None,
+                )
+                errors.append(f"{source_name}: {safe_summary}")
+
+        return DailyDataResult(
+            data=pd.DataFrame(columns=STANDARD_COLUMNS),
+            code=normalized_code,
+            market="tw",
+            quality_status=DataQualityStatus.UNAVAILABLE,
+            expected_date=expected_date,
+            fetched_at=datetime.now(timezone.utc),
+            warnings=tuple(["所有台股日線來源均不可用", *errors]),
+            attempts=tuple(attempts),
+        )
+
     def get_daily_data(
+        self,
+        stock_code: str,
+        start_date: Optional[str] = None,
+        end_date: Optional[str] = None,
+        days: int = 30,
+    ) -> Tuple[pd.DataFrame, str]:
+        result = self.get_daily_data_result(
+            stock_code,
+            start_date=start_date,
+            end_date=end_date,
+            days=days,
+        )
+        if result.quality_status == DataQualityStatus.UNAVAILABLE:
+            details = "\n".join(result.warnings) or "暂无可用数据源"
+            raise DataFetchError(f"所有数据源获取 {stock_code} 失败:\n{details}")
+        return result.data, result.primary_source or "Unknown"
+
+    def _get_daily_data_legacy(
         self, 
         stock_code: str,
         start_date: Optional[str] = None,
@@ -1245,16 +1500,30 @@ class DataFetcherManager:
         is_us_index = is_us_index_code(stock_code)
         is_us = is_us_index or is_us_stock_code(stock_code)
         is_hk = (not is_us) and _is_hk_market(stock_code)
-        is_jp = (not is_us) and (not is_hk) and _is_jp_market(stock_code)
-        is_kr = (not is_us) and (not is_hk) and _is_kr_market(stock_code)
-        market = "us" if is_us else "hk" if is_hk else "jp" if is_jp else "kr" if is_kr else "cn"
+        is_tw = (not is_us) and (not is_hk) and _is_tw_market(stock_code)
+        is_jp = (not is_us) and (not is_hk) and (not is_tw) and _is_jp_market(stock_code)
+        is_kr = (not is_us) and (not is_hk) and (not is_tw) and _is_kr_market(stock_code)
+        market = (
+            "us" if is_us
+            else "hk" if is_hk
+            else "tw" if is_tw
+            else "jp" if is_jp
+            else "kr" if is_kr
+            else "cn"
+        )
         if market != "cn":
             fetchers = self._filter_daily_fetchers_for_market(fetchers, market)
         fetchers = self._filter_fetchers_by_capability(fetchers, capability="daily_data")
         total_fetchers = len(fetchers)
 
         if total_fetchers == 0:
-            market_label = "美股指数" if is_us_index else "美股" if is_us else "港股" if is_hk else "A股"
+            market_label = (
+                "美股指数" if is_us_index
+                else "美股" if is_us
+                else "港股" if is_hk
+                else "台股" if is_tw
+                else "A股"
+            )
             error_summary = f"{market_label} {stock_code} 获取失败:\n暂无可用数据源"
             logger.error(f"[数据源终止] {stock_code} 获取失败: {error_summary}")
             raise DataFetchError(error_summary)
@@ -2947,7 +3216,7 @@ class DataFetcherManager:
         stock_code = normalize_stock_code(stock_code)
         market = _market_tag(stock_code)
         is_etf = _is_etf_code(stock_code)
-        if market in {"us", "hk", "jp", "kr"}:
+        if market in {"us", "hk", "tw", "jp", "kr"}:
             return self._build_offshore_fundamental_context(
                 stock_code,
                 market=market,

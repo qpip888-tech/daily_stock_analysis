@@ -27,12 +27,14 @@ _SUFFIX_DIGIT_LENS: dict = {
     ".SS": (6,),
     ".BJ": (6,),
     ".HK": (1, 2, 3, 4, 5),
+    ".TW": (4, 5, 6),
+    ".TWO": (4, 5, 6),
     ".T": (4, 5),
     ".KS": (6,),
     ".KQ": (6,),
 }
 
-_PRESERVE_SUFFIXES = {".T", ".KS", ".KQ"}
+_PRESERVE_SUFFIXES = {".TW", ".TWO", ".T", ".KS", ".KQ"}
 
 
 def _infer_cn_exchange(base: str) -> str:
@@ -48,6 +50,12 @@ def _infer_cn_exchange(base: str) -> str:
 
 
 def _valid_exchange_code(exchange: str, base: str, digit_lens: tuple[int, ...]) -> bool:
+    if exchange in {"TW", "TWO"}:
+        return (
+            len(base) in digit_lens
+            and base[0].isdigit()
+            and base.isalnum()
+        )
     if not (base.isdigit() and len(base) in digit_lens):
         return False
     if exchange in {"SH", "SS"}:
@@ -90,7 +98,11 @@ def is_code_like(value: str) -> bool:
     text = value.strip().upper()
     if not text:
         return False
-    if text.isdigit() and len(text) in (5, 6):
+    if text.isdigit() and len(text) in (4, 5, 6):
+        if len(text) == 4:
+            from src.data.stock_index_loader import resolve_index_stock_code
+
+            return resolve_index_stock_code(text) is not None
         return True
     if _strip_exchange_suffix(text) is not None:
         return True
@@ -107,14 +119,18 @@ def normalize_code(raw: str) -> Optional[str]:
 
     Supports:
     - Plain digit codes: 600519, 00700
-    - Suffix format: 600519.SH, 600519.SZ, 920493.BJ, 00700.HK
+    - Suffix format: 600519.SH, 00700.HK, 2330.TW, 6488.TWO
     - Prefix format: SH600519, SH.600519, SZ000001, BJ920493, HK00700 (case-insensitive)
     - US ticker symbols: AAPL, TSLA
     """
     text = raw.strip().upper()
     if not text:
         return None
-    if text.isdigit() and len(text) in (5, 6):
+    if text.isdigit() and len(text) in (4, 5, 6):
+        if len(text) == 4:
+            from src.data.stock_index_loader import resolve_index_stock_code
+
+            return resolve_index_stock_code(text)
         return text
     if any(text.endswith(suffix) for suffix in _PRESERVE_SUFFIXES):
         return text if _strip_exchange_suffix(text) is not None else None

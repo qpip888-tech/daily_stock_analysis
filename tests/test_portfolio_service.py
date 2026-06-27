@@ -591,6 +591,14 @@ class PortfolioServiceTestCase(unittest.TestCase):
         self.assertEqual(self.service._normalize_symbol("SZ000001"), "SZ000001")
         self.assertEqual(self.service._normalize_symbol("000001.SZ"), "SZ000001")
 
+    def test_normalize_symbol_preserves_taiwan_exchange_identity(self) -> None:
+        self.assertEqual(self.service._normalize_symbol("2330.tw"), "2330.TW")
+        self.assertEqual(self.service._normalize_symbol("6488.two"), "6488.TWO")
+        self.assertNotEqual(
+            self.service._normalize_symbol("2330.TW"),
+            self.service._normalize_symbol("2330.TWO"),
+        )
+
     def test_explicit_exchange_position_valuation_uses_exchange_qualified_symbol(self) -> None:
         account = self.service.create_account(name="Explicit Valuation", broker="Demo", market="cn", base_currency="CNY")
         aid = account["id"]

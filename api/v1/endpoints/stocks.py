@@ -12,6 +12,8 @@
 """
 
 import logging
+import time
+from datetime import datetime
 from typing import Optional
 import re
 
@@ -25,6 +27,11 @@ from api.v1.schemas.stocks import (
     KLineData,
     StockHistoryResponse,
     StockQuote,
+    SecurityMasterStatus,
+    SecurityResolveResponse,
+    TwDailyRefreshItem,
+    TwDailyRefreshRequest,
+    TwDailyRefreshResponse,
 )
 from api.v1.schemas.history import WatchlistRequest, WatchlistResponse
 from api.v1.schemas.common import ErrorResponse
@@ -81,6 +88,7 @@ _STOCK_CODE_RE = re.compile(
     r"|\d{1,5}\.HK"                           # HK suffix format
     r"|HK\d{1,5}"                             # HK prefix format
     r"|\d{5}"                                 # bare 5-digit HK code
+    r"|[0-9][0-9A-Z]{3,5}\.(?:TW|TWO)"        # Taiwan listed / OTC
     r"|[A-Z]{1,5}(?:\.(?:US|[A-Z]))?"         # US ticker
     r")$",
     re.IGNORECASE,
@@ -98,6 +106,15 @@ def _validate_and_normalize_stock_code(code: str) -> str:
             status_code=400,
             detail={"error": "invalid_stock_code", "message": "股票代码不能为空"},
         )
+    if re.fullmatch(r"[0-9][0-9A-Z]{3,5}", stripped, re.IGNORECASE):
+        try:
+            from src.services.tw_security_master_service import TwSecurityMasterService
+
+            resolved = TwSecurityMasterService().resolve(stripped)
+            if resolved["status"] == "resolved":
+                return resolved["resolved"]["canonical_code"]
+        except Exception as exc:
+            logger.debug("台股主檔解析失敗，沿用既有格式驗證: %s", exc)
     if not _STOCK_CODE_RE.match(stripped):
         raise HTTPException(
             status_code=400,
@@ -404,6 +421,106 @@ def remove_from_watchlist(
         )
 
 
+@router.get("/tw/security-master/status", response_model=SecurityMasterStatus)
+def get_tw_security_master_status() -> SecurityMasterStatus:
+    from src.services.tw_security_master_service import TwSecurityMasterService
+
+    return SecurityMasterStatus.model_validate(TwSecurityMasterService().status())
+
+
+@router.post("/tw/security-master/refresh", response_model=SecurityMasterStatus)
+def refresh_tw_security_master() -> SecurityMasterStatus:
+    from src.services.tw_security_master_service import TwSecurityMasterService
+
+    return SecurityMasterStatus.model_validate(TwSecurityMasterService().refresh())
+
+
+@router.get("/tw/resolve", response_model=SecurityResolveResponse)
+def resolve_tw_security(query: str = Query(..., min_length=1)) -> SecurityResolveResponse:
+    from src.services.tw_security_master_service import TwSecurityMasterService
+
+    return SecurityResolveResponse.model_validate(TwSecurityMasterService().resolve(query))
+
+
+@router.post("/tw/daily/refresh", response_model=TwDailyRefreshResponse)
+def refresh_tw_daily_data(request: TwDailyRefreshRequest) -> TwDailyRefreshResponse:
+    from data_provider.base import DataFetcherManager
+    from data_provider.daily_types import DataQualityStatus
+    from src.storage import DatabaseManager
+    from src.services.tw_security_master_service import TwSecurityMasterService
+
+    started = time.time()
+    manager = DataFetcherManager()
+    db = DatabaseManager.get_instance()
+    master = TwSecurityMasterService()
+    items = []
+    updated = degraded = failed = 0
+
+    for input_symbol in dict.fromkeys(request.symbols):
+        resolved = master.resolve(input_symbol)
+        if resolved["status"] == "resolved":
+            canonical = resolved["resolved"]["canonical_code"]
+        elif input_symbol.upper().endswith((".TW", ".TWO")):
+            canonical = input_symbol.upper()
+        else:
+            canonical = None
+
+        if canonical is None:
+            failed += 1
+            now = datetime.now().astimezone().isoformat()
+            items.append(
+                TwDailyRefreshItem(
+                    input_symbol=input_symbol,
+                    status="failed",
+                    quality={
+                        "status": "unavailable",
+                        "label": "不可用",
+                        "fetched_at": now,
+                        "used_fallback": False,
+                        "warnings": [resolved.get("message") or "無法解析台股標的"],
+                    },
+                    provenance={"primary_source": None, "attempts": []},
+                    message=resolved.get("message"),
+                )
+            )
+            continue
+
+        result = manager.get_daily_data_result(canonical, days=request.days)
+        rows_saved = 0
+        if result.quality_status != DataQualityStatus.UNAVAILABLE:
+            rows_saved = db.save_daily_data(result.data, canonical, result.primary_source or "Unknown")
+            db.save_daily_data_provenance(result, force=request.force)
+        if result.quality_status == DataQualityStatus.COMPLETE:
+            status = "updated"
+            updated += 1
+        elif result.quality_status == DataQualityStatus.UNAVAILABLE:
+            status = "failed"
+            failed += 1
+        else:
+            status = "updated"
+            degraded += 1
+        items.append(
+            TwDailyRefreshItem(
+                input_symbol=input_symbol,
+                canonical_code=canonical,
+                status=status,
+                rows_saved=rows_saved,
+                quality=result.quality_dict(),
+                provenance=result.provenance_dict(),
+                message=result.warnings[0] if result.warnings else None,
+            )
+        )
+
+    return TwDailyRefreshResponse(
+        total=len(items),
+        updated=updated,
+        degraded=degraded,
+        failed=failed,
+        elapsed_ms=int((time.time() - started) * 1000),
+        items=items,
+    )
+
+
 @router.get(
     "/{stock_code}/quote",
     response_model=StockQuote,
@@ -531,7 +648,9 @@ def get_stock_history(
             stock_code=stock_code,
             stock_name=result.get("stock_name"),
             period=period,
-            data=data
+            data=data,
+            quality=result.get("quality"),
+            provenance=result.get("provenance"),
         )
     
     except ValueError as e:

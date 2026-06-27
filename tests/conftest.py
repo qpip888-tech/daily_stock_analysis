@@ -12,6 +12,7 @@ from contextvars import copy_context
 from functools import wraps
 from typing import Any, TypeVar
 from warnings import warn
+from pathlib import Path
 
 import anyio.to_thread
 import fastapi.testclient
@@ -20,6 +21,11 @@ import starlette.testclient
 from anyio._backends import _asyncio
 
 T = TypeVar("T")
+
+
+def pytest_configure(config):
+    """Expose stable Taiwan fixture metadata without touching the network."""
+    config.tw_fixture_dir = Path(__file__).parent / "fixtures" / "tw"
 
 _original_call_soon_threadsafe = asyncio.BaseEventLoop.call_soon_threadsafe
 

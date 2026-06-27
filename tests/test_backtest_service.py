@@ -83,6 +83,14 @@ class BacktestServiceTestCase(unittest.TestCase):
             )
             session.commit()
 
+    def test_backtest_normalization_preserves_taiwan_suffix_codes(self) -> None:
+        service = BacktestService(self.db)
+        self.assertEqual(service._normalize_code("2330.TW"), "2330.TW")
+        self.assertEqual(service._normalize_code("6488.TWO"), "6488.TWO")
+        candidates = service._build_daily_code_candidates("6488.TWO")
+        self.assertIn("6488.TWO", candidates)
+        self.assertNotIn("6488.TW", candidates)
+
     def _seed_analysis(
         self,
         *,

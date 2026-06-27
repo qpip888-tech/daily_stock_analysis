@@ -17,7 +17,7 @@ def detect_market(stock_code: Optional[str]) -> str:
     """Detect market from stock code.
 
     Returns:
-        One of 'cn', 'hk', 'us', or 'cn' as fallback.
+        One of 'cn', 'hk', 'tw', 'us', 'jp', 'kr', or 'cn' as fallback.
     """
     if not stock_code:
         return "cn"
@@ -33,6 +33,10 @@ def detect_market(stock_code: Optional[str]) -> str:
     # 5-digit pure numbers are HK (A-shares are 6-digit)
     if code.isdigit() and len(code) == 5:
         return "hk"
+
+    # Taiwan listed/OTC Yahoo Finance symbols.
+    if re.match(r'^\d[A-Z0-9]{3,5}\.(TW|TWO)$', code):
+        return "tw"
 
     # Japan/Korea suffix-only symbols supported by Yahoo Finance.
     # Bare Korean six-digit codes remain A-share fallback to avoid collision.
@@ -64,6 +68,10 @@ _MARKET_ROLES = {
     "us": {
         "zh": "美股",
         "en": "US stock",
+    },
+    "tw": {
+        "zh": "台股",
+        "en": "Taiwan stock",
     },
     "jp": {
         "zh": "日股",
@@ -104,6 +112,18 @@ _MARKET_GUIDELINES = {
         "en": (
             "- This analysis covers a **US stock** (listed on NYSE/NASDAQ).\n"
             "- US stocks have no daily price limits (but have circuit breakers), allow T+0 and pre/after-market trading. Consider USD FX, Fed policy, and SEC regulations."
+        ),
+    },
+    "tw": {
+        "zh": (
+            "- 本次分析对象为 **台股**（台湾证券交易所或证券柜台买卖中心挂牌证券）。\n"
+            "- 请使用新台币与台湾市场语境，关注涨跌幅限制、三大法人、融资融券、除权息与月营收；"
+            "不要套用 A 股北向资金、龙虎榜或中国市场政策叙事。"
+        ),
+        "en": (
+            "- This analysis covers a **Taiwan security** listed on TWSE or TPEx.\n"
+            "- Use TWD and Taiwan-market context, including price limits, institutional flows, margin data, "
+            "corporate actions, and monthly revenue; do not apply China A-share Northbound-flow or Dragon-Tiger-list narratives."
         ),
     },
     "jp": {
